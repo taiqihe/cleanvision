@@ -121,7 +121,7 @@ class ImagePropertyIssueManager(IssueManager):
                 "color_threshold": 0.18,
             },
             IssueType.GRAYSCALE.value: {},
-            IssueType.ODD_SIZE.value: {"iqr_factor": 3.0},
+            IssueType.ODD_SIZE.value: {"iqr_factor": 3.0, "min_size": None, "max_size": None},
         }
 
     def update_params(self, params: Dict[str, Any]) -> None:

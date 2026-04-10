@@ -382,8 +382,24 @@ class SizeProperty(ImageProperty):
         raw_scores: pd.DataFrame,
         issue_type: str,
         iqr_factor: float = 3.0,
+        min_size: Optional[int] = None,
+        max_size: Optional[int] = None,
         **kwargs: Any,
     ) -> pd.DataFrame:
+        """Compute odd-size scores.
+
+        Parameters
+        ----------
+        min_size : int, optional
+            Minimum allowed image area in total pixels (width × height).
+            Images with fewer pixels receive a score of 0 and are flagged.
+        max_size : int, optional
+            Maximum allowed image area in total pixels (width × height).
+            Images with more pixels receive a score of 0 and are flagged.
+
+        When neither ``min_size`` nor ``max_size`` is provided the existing
+        IQR-based relative scoring is used instead.
+        """
         super().get_scores(raw_scores, issue_type, **kwargs)
         assert raw_scores is not None
 
@@ -391,6 +407,20 @@ class SizeProperty(ImageProperty):
         if size.isna().all():
             scores = pd.DataFrame(index=raw_scores.index)
             scores[get_score_colname(issue_type)] = float("nan")
+            return scores
+
+        if min_size is not None or max_size is not None:
+            # Absolute-bounds mode: score 1 (pass) when within bounds, 0 (fail) otherwise.
+            # size column stores sqrt(w*h); squaring recovers total pixel count.
+            pixel_count = size ** 2
+            in_bounds = pd.Series(True, index=raw_scores.index)
+            if min_size is not None:
+                in_bounds &= pixel_count >= min_size
+            if max_size is not None:
+                in_bounds &= pixel_count <= max_size
+            scores = pd.DataFrame(index=raw_scores.index)
+            scores[get_score_colname(issue_type)] = in_bounds.astype(float)
+            self.threshold = 0.5
             return scores
 
         q1, q3 = np.percentile(size.dropna(), [25, 75])

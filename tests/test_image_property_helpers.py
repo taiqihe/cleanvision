@@ -8,6 +8,7 @@ import cleanvision
 from cleanvision.issue_managers import IssueType
 from cleanvision.issue_managers.image_property import (
     BrightnessProperty,
+    SizeProperty,
     calc_aspect_ratio,
     calc_blurriness,
     calc_entropy,
@@ -141,3 +142,48 @@ class TestBrightnessHelper:
     def test_mark_issue(self, image_property, scores, threshold, expected_mark):
         mark = image_property.mark_issue(scores, "fake_issue", threshold)
         assert all(mark == expected_mark)
+
+
+class TestSizePropertyAbsoluteBounds:
+    @pytest.fixture
+    def size_property(self):
+        return SizeProperty()
+
+    def _raw_scores(self, sizes):
+        # sizes is a list of sqrt(w*h) values (as returned by calc_image_area_sqrt)
+        return pd.DataFrame({"size": sizes})
+
+    def test_min_size_flags_small_images(self, size_property):
+        # 10x10=100px, 50x50=2500px, 100x100=10000px
+        raw = self._raw_scores([10.0, 50.0, 100.0])
+        scores = size_property.get_scores(raw, "odd_size", min_size=2500)
+        score_col = get_score_colname("odd_size")
+        # 10x10 (100px) and 50x50 (2500px, exactly on boundary — inclusive) pass;
+        # only 10x10 (100 < 2500) fails
+        assert scores[score_col].tolist() == [0.0, 1.0, 1.0]
+
+    def test_max_size_flags_large_images(self, size_property):
+        raw = self._raw_scores([10.0, 50.0, 100.0])
+        scores = size_property.get_scores(raw, "odd_size", max_size=2500)
+        score_col = get_score_colname("odd_size")
+        # 100x100 (10000px > 2500) is flagged
+        assert scores[score_col].tolist() == [1.0, 1.0, 0.0]
+
+    def test_min_and_max_size(self, size_property):
+        raw = self._raw_scores([10.0, 50.0, 100.0])
+        scores = size_property.get_scores(raw, "odd_size", min_size=300, max_size=5000)
+        score_col = get_score_colname("odd_size")
+        # 10x10=100 < 300 → flagged; 50x50=2500 in [300,5000] → pass; 100x100=10000 > 5000 → flagged
+        assert scores[score_col].tolist() == [0.0, 1.0, 0.0]
+
+    def test_absolute_bounds_sets_threshold(self, size_property):
+        raw = self._raw_scores([10.0, 50.0])
+        size_property.get_scores(raw, "odd_size", min_size=500)
+        assert size_property.threshold == 0.5
+
+    def test_no_bounds_uses_iqr(self, size_property):
+        # Without bounds, all images are the same size → IQR=0, threshold shifts to 1.0
+        raw = self._raw_scores([50.0, 50.0, 50.0])
+        scores = size_property.get_scores(raw, "odd_size")
+        score_col = get_score_colname("odd_size")
+        assert (scores[score_col] == 1.0).all()
