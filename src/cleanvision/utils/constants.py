@@ -15,8 +15,8 @@ IMAGE_PROPERTY_ISSUE_TYPES_LIST: List[str] = [
 DUPLICATE_ISSUE_TYPES_LIST: List[str] = ["exact_duplicates", "near_duplicates"]
 SETS: str = "sets"
 
-# max number of processes that can be forked/spawned for multiprocessing
-MAX_PROCS = 5000
+# number of chunks per worker for multiprocessing imap_unordered
+CHUNKS_PER_WORKER = 4
 MAX_RESOLUTION_FOR_BLURRY_DETECTION = 64
 
 IMAGE_FILE_EXTENSIONS: List[str] = [

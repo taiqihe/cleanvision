@@ -1,4 +1,5 @@
 import multiprocessing
+import warnings
 from typing import Any, Dict, List, Optional, Set, Union
 
 import pandas as pd
@@ -16,10 +17,11 @@ from cleanvision.issue_managers.image_property import (
     SizeProperty,
 )
 from cleanvision.utils.base_issue_manager import IssueManager
+from cleanvision.issue_managers.duplicate_issue_manager import get_hash
 from cleanvision.utils.constants import (
+    CHUNKS_PER_WORKER,
     IMAGE_PROPERTY,
     IMAGE_PROPERTY_ISSUE_TYPES_LIST,
-    MAX_PROCS,
 )
 from cleanvision.utils.utils import get_is_issue_colname, update_df
 
@@ -31,15 +33,65 @@ def compute_scores(
     image_properties: Dict[str, ImageProperty],
 ) -> Dict[str, Union[str, int, float]]:
     result: Dict[str, Union[int, str, float]] = {"index": index}
-    image = dataset[index]
+    try:
+        image = dataset[index]
+    except Exception as e:
+        warnings.warn(f"Could not load image at index {index}: {e}")
+        image = None
     if image:
         for issue_type in to_compute:
-            result = {**result, **image_properties[issue_type].calculate(image)}
+            try:
+                result.update(image_properties[issue_type].calculate(image))
+            except Exception as e:
+                warnings.warn(
+                    f"Could not compute '{issue_type}' for image {index}: {e}"
+                )
     return result
 
 
 def compute_scores_wrapper(args: Dict[str, Any]) -> Dict[str, Union[float, str, int]]:
     return compute_scores(**args)
+
+
+def compute_scores_and_hash(
+    index: int,
+    dataset: Dataset,
+    to_compute: List[str],
+    image_properties: Dict[str, ImageProperty],
+    to_compute_hash: List[str],
+    hash_params: Dict[str, Any],
+) -> Dict[str, Union[str, int, float]]:
+    """Load an image once and compute both property scores and hashes."""
+    result: Dict[str, Union[int, str, float]] = {"index": index}
+    try:
+        image = dataset[index]
+    except Exception as e:
+        warnings.warn(f"Could not load image at index {index}: {e}")
+        image = None
+    if image:
+        for issue_type in to_compute:
+            try:
+                result.update(image_properties[issue_type].calculate(image))
+            except Exception as e:
+                warnings.warn(
+                    f"Could not compute '{issue_type}' for image {index}: {e}"
+                )
+        for issue_type in to_compute_hash:
+            try:
+                result[f"__hash__{issue_type}"] = get_hash(
+                    image, hash_params[issue_type]
+                )
+            except Exception as e:
+                warnings.warn(
+                    f"Could not compute hash '{issue_type}' for image {index}: {e}"
+                )
+    return result
+
+
+def compute_scores_and_hash_wrapper(
+    args: Dict[str, Any],
+) -> Dict[str, Union[float, str, int]]:
+    return compute_scores_and_hash(**args)
 
 
 # Combined all issues which are to be detected using image properties under one class to save time on loading image
@@ -115,6 +167,7 @@ class ImagePropertyIssueManager(IssueManager):
         imagelab_info: Optional[Dict[str, Any]] = None,
         n_jobs: Optional[int] = None,
         verbose: Optional[bool] = None,
+        precomputed_results: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> None:
         super().find_issues(**kwargs)
@@ -138,7 +191,13 @@ class ImagePropertyIssueManager(IssueManager):
         new_computations = pd.DataFrame(index=dataset.index)
         if to_be_computed:
             results: List[Dict[str, Union[int, float, str]]] = []
-            if n_jobs == 1:
+            if precomputed_results is not None:
+                # Combined pass already loaded images; strip hash keys and reuse
+                results = [
+                    {k: v for k, v in r.items() if not k.startswith("__hash__")}
+                    for r in precomputed_results
+                ]
+            elif n_jobs == 1:
                 for idx in tqdm(
                     dataset.index, leave=verbose, desc="Computing scores", smoothing=0
                 ):
@@ -157,7 +216,7 @@ class ImagePropertyIssueManager(IssueManager):
                     }
                     for idx in dataset.index
                 ]
-                chunksize = max(1, len(args) // MAX_PROCS)
+                chunksize = max(1, min(n_jobs, len(args) // (n_jobs * CHUNKS_PER_WORKER)))
                 with multiprocessing.Pool(n_jobs) as p:
                     results = list(
                         tqdm(
@@ -203,6 +262,9 @@ class ImagePropertyIssueManager(IssueManager):
         """
         for issue_type in issue_types:
             score_column_names = self.image_properties[issue_type].score_columns
+            for col in score_column_names:
+                if col not in agg_computations.columns:
+                    agg_computations[col] = float("nan")
             score_columns = agg_computations[score_column_names]
 
             issue_scores = self.image_properties[issue_type].get_scores(
@@ -250,6 +312,9 @@ class ImagePropertyIssueManager(IssueManager):
 
         for issue_type in self.issue_types:
             property_name = property_names[issue_type]
+
+            if property_name not in agg_computations.columns:
+                agg_computations[property_name] = float("nan")
 
             self.info["statistics"][property_name] = agg_computations[
                 property_name

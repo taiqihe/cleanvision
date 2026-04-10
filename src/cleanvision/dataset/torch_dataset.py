@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Union
+import warnings
+from typing import TYPE_CHECKING, Optional, Union
 
 from PIL import Image
 
@@ -25,9 +26,12 @@ class TorchDataset(Dataset):
     def __len__(self) -> int:
         return len(self._data)
 
-    def __getitem__(self, item: Union[int, str]) -> Image.Image:
-        img: Image.Image = self._data[item][self._image_idx]
-        return img
+    def __getitem__(self, item: Union[int, str]) -> Optional[Image.Image]:
+        try:
+            return self._data[item][self._image_idx]
+        except Exception as e:
+            warnings.warn(f"Could not load image at index: {item}\n{e}")
+            return None
 
     def get_name(self, index: Union[int, str]) -> str:
         return f"idx: {index}"

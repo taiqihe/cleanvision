@@ -366,7 +366,12 @@ class SizeProperty(ImageProperty):
         assert raw_scores is not None
 
         size = raw_scores[self.name]
-        q1, q3 = np.percentile(size, [25, 75])
+        if size.isna().all():
+            scores = pd.DataFrame(index=raw_scores.index)
+            scores[get_score_colname(issue_type)] = float("nan")
+            return scores
+
+        q1, q3 = np.percentile(size.dropna(), [25, 75])
         size_iqr = q3 - q1
         min_threshold, max_threshold = (
             q1 - iqr_factor * size_iqr,

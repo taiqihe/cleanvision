@@ -6,8 +6,11 @@ but advanced users can get extra flexibility via the code in other CleanVision m
 
 from __future__ import annotations
 
+import multiprocessing
 import random
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Type, TypeVar, cast
+
+from tqdm.auto import tqdm
 
 import numpy as np
 import pandas as pd
@@ -21,8 +24,13 @@ from cleanvision.issue_managers import (
     IssueManagerFactory,
     IssueType,
 )
+from cleanvision.issue_managers.image_property_issue_manager import (
+    compute_scores_and_hash,
+    compute_scores_and_hash_wrapper,
+)
 from cleanvision.utils.base_issue_manager import IssueManager
 from cleanvision.utils.constants import (
+    CHUNKS_PER_WORKER,
     DEFAULT_ISSUE_TYPES,
     DUPLICATE,
     DUPLICATE_ISSUE_TYPES_LIST,
@@ -199,6 +207,78 @@ class Imagelab:
             }
         return to_compute_issues_with_params
 
+    def _run_combined_pass(
+        self,
+        issue_type_groups: Dict[str, Any],
+        n_jobs: int,
+        verbose: bool,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Run a single image-loading pass computing both property scores and hashes.
+
+        Returns a list of per-image result dicts (with ``__hash__`` prefixed keys for
+        hash values) when both IMAGE_PROPERTY and DUPLICATE managers are requested,
+        otherwise returns ``None`` so each manager runs its own independent pass.
+        """
+        if IMAGE_PROPERTY not in issue_type_groups or DUPLICATE not in issue_type_groups:
+            return None
+
+        img_manager = self._issue_managers[IMAGE_PROPERTY]
+        dup_manager = self._issue_managers[DUPLICATE]
+
+        # Prepare params on both managers (idempotent; find_issues will call again)
+        img_manager.update_params(issue_type_groups[IMAGE_PROPERTY])
+        dup_manager.update_params(issue_type_groups[DUPLICATE])
+
+        img_to_compute = list(issue_type_groups[IMAGE_PROPERTY].keys())
+        hash_to_compute = list(issue_type_groups[DUPLICATE].keys())
+
+        results: List[Dict[str, Any]] = []
+        if n_jobs == 1:
+            for idx in tqdm(
+                self._dataset.index,
+                leave=verbose,
+                desc="Computing scores and hashes",
+                smoothing=0,
+            ):
+                results.append(
+                    compute_scores_and_hash(
+                        idx,
+                        self._dataset,
+                        img_to_compute,
+                        img_manager.image_properties,
+                        hash_to_compute,
+                        dup_manager.params,
+                    )
+                )
+        else:
+            args = [
+                {
+                    "index": idx,
+                    "dataset": self._dataset,
+                    "to_compute": img_to_compute,
+                    "image_properties": img_manager.image_properties,
+                    "to_compute_hash": hash_to_compute,
+                    "hash_params": dup_manager.params,
+                }
+                for idx in self._dataset.index
+            ]
+            chunksize = max(1, min(n_jobs, len(args) // (n_jobs * CHUNKS_PER_WORKER)))
+            with multiprocessing.Pool(n_jobs) as p:
+                results = list(
+                    tqdm(
+                        p.imap_unordered(
+                            compute_scores_and_hash_wrapper, args, chunksize=chunksize
+                        ),
+                        total=len(self._dataset),
+                        leave=verbose,
+                        desc="Computing scores and hashes",
+                        smoothing=0,
+                    )
+                )
+            results = sorted(results, key=lambda r: r["index"])
+
+        return results
+
     def find_issues(
         self,
         issue_types: Optional[Dict[str, Any]] = None,
@@ -273,15 +353,25 @@ class Imagelab:
             if isinstance(self._dataset, TorchDataset):
                 n_jobs = 1
 
+        # run a combined single pass when both IMAGE_PROPERTY and DUPLICATE are requested
+        combined_results = self._run_combined_pass(issue_type_groups, n_jobs, verbose)
+
         # find issues
         for issue_type_group, params in issue_type_groups.items():
             issue_manager = self._issue_managers[issue_type_group]
+            extra_kwargs: Dict[str, Any] = {}
+            if combined_results is not None and issue_type_group in (
+                IMAGE_PROPERTY,
+                DUPLICATE,
+            ):
+                extra_kwargs["precomputed_results"] = combined_results
             issue_manager.find_issues(
                 params=params,
                 dataset=self._dataset,
                 imagelab_info=self.info,
                 n_jobs=n_jobs,
                 verbose=verbose,
+                **extra_kwargs,
             )
 
             # update issues, issue_summary and info

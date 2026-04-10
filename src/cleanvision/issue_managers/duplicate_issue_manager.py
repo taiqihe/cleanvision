@@ -1,5 +1,6 @@
 import hashlib
 import multiprocessing
+import warnings
 from typing import Any, Dict, List, Optional, Union
 
 import imagehash
@@ -11,7 +12,7 @@ from tqdm.auto import tqdm
 from cleanvision.dataset.base_dataset import Dataset
 from cleanvision.issue_managers import register_issue_manager, IssueType
 from cleanvision.utils.base_issue_manager import IssueManager
-from cleanvision.utils.constants import SETS, DUPLICATE, MAX_PROCS
+from cleanvision.utils.constants import CHUNKS_PER_WORKER, SETS, DUPLICATE
 from cleanvision.utils.utils import get_is_issue_colname, get_score_colname
 
 
@@ -50,11 +51,20 @@ def compute_hash(
     to_compute: List[str],
     params: Dict[str, Any],
 ) -> Dict[str, Union[str, int]]:
-    image = dataset[index]
     result: Dict[str, Union[str, int]] = {"index": index}
+    try:
+        image = dataset[index]
+    except Exception as e:
+        warnings.warn(f"Could not load image at index {index}: {e}")
+        image = None
     if image:
         for issue_type in to_compute:
-            result[issue_type] = get_hash(image, params[issue_type])
+            try:
+                result[issue_type] = get_hash(image, params[issue_type])
+            except Exception as e:
+                warnings.warn(
+                    f"Could not compute hash '{issue_type}' for image {index}: {e}"
+                )
     return result
 
 
@@ -118,6 +128,7 @@ class DuplicateIssueManager(IssueManager):
         imagelab_info: Optional[Dict[str, Any]] = None,
         n_jobs: Optional[int] = None,
         verbose: Optional[bool] = None,
+        precomputed_results: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> None:
         super().find_issues(**kwargs)
@@ -135,7 +146,16 @@ class DuplicateIssueManager(IssueManager):
         }
 
         results: List[Dict[str, Union[str, int]]] = []
-        if n_jobs == 1:
+        if precomputed_results is not None:
+            # Combined pass already computed hashes; extract and normalize to compute_hash format
+            for r in precomputed_results:
+                normalized: Dict[str, Union[str, int]] = {"index": r["index"]}
+                for issue_type in to_compute:
+                    hash_key = f"__hash__{issue_type}"
+                    if hash_key in r:
+                        normalized[issue_type] = r[hash_key]  # type: ignore[assignment]
+                results.append(normalized)
+        elif n_jobs == 1:
             for idx in tqdm(
                 dataset.index, leave=verbose, desc="Computing hashes", smoothing=0
             ):
@@ -150,7 +170,7 @@ class DuplicateIssueManager(IssueManager):
                 }
                 for idx in dataset.index
             ]
-            chunksize = max(1, len(args) // MAX_PROCS)
+            chunksize = max(1, min(n_jobs, len(args) // (n_jobs * CHUNKS_PER_WORKER)))
             with multiprocessing.Pool(n_jobs) as p:
                 results = list(
                     tqdm(
@@ -169,6 +189,8 @@ class DuplicateIssueManager(IssueManager):
         for result in results:
             for issue_type in to_compute:
                 hash_str = result.get(issue_type, None)
+                if hash_str is None:
+                    continue  # Skip images that failed hashing — don't group as duplicates
                 if hash_str in issue_type_hash_mapping[issue_type]:
                     issue_type_hash_mapping[issue_type][hash_str].append(
                         result["index"]

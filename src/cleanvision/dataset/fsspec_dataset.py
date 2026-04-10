@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import List, Optional, Union, Dict
 
 from PIL import Image
@@ -52,11 +53,14 @@ class FSDataset(Dataset):
     def __len__(self) -> int:
         return len(self._filepaths)
 
-    def __getitem__(self, item: Union[int, str]) -> Image.Image:
-        with self.fs.open(item, "rb", **self.storage_opts) as f:
-            # avoid ops on the closed file, make a copy
-            data = Image.open(f).copy()
-        return data
+    def __getitem__(self, item: Union[int, str]) -> Optional[Image.Image]:
+        try:
+            with self.fs.open(item, "rb", **self.storage_opts) as f:
+                # avoid ops on the closed file, make a copy
+                return Image.open(f).copy()
+        except Exception as e:
+            warnings.warn(f"Could not load image at path: {item}\n{e}")
+            return None
 
     def _set_index(self) -> None:
         self.index = [path for path in self._filepaths]
