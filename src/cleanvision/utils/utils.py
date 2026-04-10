@@ -1,6 +1,8 @@
 import glob
 import multiprocessing
+import multiprocessing.pool
 import os
+import warnings
 from typing import Dict, List, Any
 
 import pandas as pd
@@ -15,6 +17,23 @@ try:
     PSUTIL_EXISTS = True
 except ImportError:  # pragma: no cover
     PSUTIL_EXISTS = False
+
+
+def make_pool(n_jobs: int) -> multiprocessing.pool.Pool:
+    """Return a multiprocessing Pool, suppressing the Python 3.13
+    DeprecationWarning about forking a multi-threaded process.
+
+    forkserver/spawn would avoid the warning but require an
+    `if __name__ == '__main__':` guard in the caller, which breaks
+    library usage. fork is correct here; we silence the warning locally.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="This process.*multi-threaded.*fork",
+            category=DeprecationWarning,
+        )
+        return multiprocessing.Pool(n_jobs)
 
 
 def get_max_n_jobs() -> int:

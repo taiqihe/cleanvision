@@ -44,6 +44,7 @@ from cleanvision.utils.utils import (
     get_is_issue_colname,
     get_max_n_jobs,
     get_score_colname,
+    make_pool,
     update_df,
 )
 from cleanvision.utils.viz_manager import VizManager
@@ -263,7 +264,7 @@ class Imagelab:
                 for idx in self._dataset.index
             ]
             chunksize = max(1, min(n_jobs, len(args) // (n_jobs * CHUNKS_PER_WORKER)))
-            with multiprocessing.Pool(n_jobs) as p:
+            with make_pool(n_jobs) as p:
                 results = list(
                     tqdm(
                         p.imap_unordered(

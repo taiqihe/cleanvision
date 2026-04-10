@@ -13,7 +13,7 @@ from cleanvision.dataset.base_dataset import Dataset
 from cleanvision.issue_managers import register_issue_manager, IssueType
 from cleanvision.utils.base_issue_manager import IssueManager
 from cleanvision.utils.constants import CHUNKS_PER_WORKER, SETS, DUPLICATE
-from cleanvision.utils.utils import get_is_issue_colname, get_score_colname
+from cleanvision.utils.utils import get_is_issue_colname, get_score_colname, make_pool
 
 
 def get_hash(image: Image.Image, params: Dict[str, Any]) -> str:
@@ -171,7 +171,7 @@ class DuplicateIssueManager(IssueManager):
                 for idx in dataset.index
             ]
             chunksize = max(1, min(n_jobs, len(args) // (n_jobs * CHUNKS_PER_WORKER)))
-            with multiprocessing.Pool(n_jobs) as p:
+            with make_pool(n_jobs) as p:
                 results = list(
                     tqdm(
                         p.imap_unordered(
