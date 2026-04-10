@@ -91,6 +91,8 @@ class TestBrightnessHelper:
         def mock_avg_brightness(image):
             return 0.1
 
+        # Force the numpy path so the mocks below are actually called.
+        monkeypatch.setattr(cleanvision.issue_managers.image_property, "_HAS_CPP", False)
         monkeypatch.setattr(
             cleanvision.issue_managers.image_property,
             "calc_percentile_brightness",

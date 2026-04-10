@@ -11,6 +11,14 @@ from cleanvision.issue_managers import IssueType
 from cleanvision.utils.constants import MAX_RESOLUTION_FOR_BLURRY_DETECTION
 from cleanvision.utils.utils import get_is_issue_colname, get_score_colname
 
+# Optional C++ accelerator — falls back to pure numpy if not compiled.
+try:
+    from cleanvision.utils._image_stats import brightness_stats as _cpp_brightness_stats
+
+    _HAS_CPP = True
+except ImportError:
+    _HAS_CPP = False
+
 
 class ImageProperty(ABC):
     name: str
@@ -138,6 +146,20 @@ class BrightnessProperty(ImageProperty):
 
     def calculate(self, image: Image) -> Dict[str, Union[float, str]]:
         percentiles = [1, 5, 10, 15, 90, 95, 99]
+
+        if _HAS_CPP:
+            arr = np.asarray(image)
+            if arr.ndim == 3 and arr.shape[2] == 3:
+                # Fast path: single-pass C++ LUT + histogram (no temp float array)
+                perc_values, avg = _cpp_brightness_stats(arr, [float(p) for p in percentiles])
+                raw_values = {
+                    f"brightness_perc_{p}": float(v)
+                    for p, v in zip(percentiles, perc_values)
+                }
+                raw_values[self.name] = float(avg)
+                return raw_values
+
+        # Numpy fallback (non-RGB images or C++ extension not compiled)
         perc_values = calc_percentile_brightness(image, percentiles=percentiles)
         raw_values = {
             f"brightness_perc_{p}": value for p, value in zip(percentiles, perc_values)
